@@ -2,7 +2,7 @@
 
 A transparent AI assistant that is **completely invisible to screen sharing** (Zoom, Google Meet, Microsoft Teams, OBS, etc.) — but fully visible on your own monitor.
 
-Powered by **Google Gemini 1.5 Flash** for real-time screen analysis.
+Powered by **Google Gemini Flash** for real-time screen analysis, with optional **OpenAI** fallback.
 
 ---
 
@@ -12,7 +12,6 @@ Powered by **Google Gemini 1.5 Flash** for real-time screen analysis.
 |----------|-----------|
 | macOS    | `setContentProtection(true)` → sets `NSWindowSharingNone`. The window is excluded from all screen captures by other apps. |
 | Windows  | Same Electron call → uses `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` (Windows 10 version 2004+) |
-| **Linux** | ⚠️ **Not supported.** `setContentProtection` is a no-op on Linux/X11/Wayland — the overlay **will** appear in screen shares. Use the app on macOS or Windows for real invisibility. On Linux you can still run/develop it (`./run-linux.sh`), but it is *not* hidden from others. |
 
 The window is **rendered normally on your physical display** but appears as nothing / black in any screen capture or sharing stream.
 
@@ -22,6 +21,7 @@ The window is **rendered normally on your physical display** but appears as noth
 
 - Node.js 18+ and npm
 - A free **Gemini API key** from [aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey)
+- Optional: an **OpenAI API key** for fallback when Gemini fails
 - macOS 10.15+ **or** Windows 10 v2004+
 
 ---
@@ -40,6 +40,15 @@ On **first launch**:
 1. A transparent panel appears in the top-right corner
 2. Enter your Gemini API key and click **Save & Start**
 3. The key is saved locally — you never enter it again
+
+Optional OpenAI fallback on Windows PowerShell:
+
+```powershell
+setx OPENAI_API_KEY "your-openai-api-key"
+setx OPENAI_MODEL "gpt-4o-mini"
+```
+
+Close and reopen PowerShell after running `setx`, then start the app again with `npm start`.
 
 ---
 
@@ -88,7 +97,7 @@ invisible-ai-overlay/
 └── renderer/
     ├── index.html   ← Overlay UI markup
     ├── styles.css   ← Dark glassmorphism styles
-    └── app.js       ← UI logic + Gemini API calls
+    └── app.js       ← UI logic + Gemini API calls and OpenAI fallback
 ```
 
 ---
@@ -101,14 +110,14 @@ Open `renderer/app.js` and find the `callGemini()` function. Edit the `text:` fi
 
 ## Switching to a different model
 
-In `renderer/app.js`, change the URL constant at the top:
+In `renderer/app.js`, change the `PREFERRED_MODELS` list at the top:
 
 ```js
-// Flash (fast, free)
-const GEMINI_URL = '...models/gemini-1.5-flash:generateContent';
-
-// Pro (smarter, higher quota)
-const GEMINI_URL = '...models/gemini-1.5-pro:generateContent';
+const PREFERRED_MODELS = [
+  'gemini-3.5-flash',
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+];
 ```
 
 ---

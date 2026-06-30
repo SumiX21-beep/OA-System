@@ -1,15 +1,18 @@
 // ─────────────────────────────────────────────────────────────
 //  AI Overlay — renderer/app.js
-//  Handles UI state + Gemini 1.5 Flash API calls
+//  Handles UI state + Gemini API calls
 // ─────────────────────────────────────────────────────────────
 
-// gemini-1.5-flash was retired in 2025. Use a current, free-tier vision model.
-const GEMINI_MODEL = 'gemini-2.0-flash';
-const GEMINI_URL =
-  `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+const PREFERRED_MODELS = [
+  'gemini-3.5-flash',
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+];
 
 // ── State ────────────────────────────────────────────────────
 let apiKey = localStorage.getItem('gemini-api-key') || '';
+let activeModel = localStorage.getItem('gemini-model') || PREFERRED_MODELS[0];
 let isAnalyzing = false;
 
 // ── DOM refs ─────────────────────────────────────────────────
@@ -23,6 +26,7 @@ const analyzeBtn     = $('analyze-btn');
 const settingsBtn    = $('settings-btn');
 const clearBtn       = $('clear-btn');
 const statusDot      = $('status-dot');
+const statusArea     = $('status-area');
 const idleState      = $('idle-state');
 const loadingState   = $('loading-state');
 const loadingText    = $('loading-text');
@@ -33,10 +37,12 @@ const screenshotImg  = $('screenshot-img');
 const shortcutsBar   = $('shortcuts-bar');
 const shortcutHint   = $('shortcut-hint');
 const apiLink        = $('api-link');
+const modelBadge     = $('model-badge');
 
 // ── Init ─────────────────────────────────────────────────────
 function init() {
   renderShortcutsBar();
+  renderModelBadge();
   apiKey ? showMain() : showSetup();
   bindEvents();
   listenForGlobalShortcut();
@@ -53,6 +59,18 @@ function renderShortcutsBar() {
     `<span>${mod}Arrows — Move</span>`,
   ].join('');
   shortcutHint.textContent = isMac ? '⌘⇧A' : 'Ctrl+Shift+A';
+}
+
+function renderModelBadge() {
+  modelBadge.textContent = formatModelLabel('Gemini', activeModel);
+}
+
+function renderOpenAIModelBadge(model) {
+  modelBadge.textContent = formatModelLabel('OpenAI', model);
+}
+
+function formatModelLabel(provider, model) {
+  return `${provider} ${model.replace(/^gemini-/, '').replace(/-/g, ' ')}`;
 }
 
 // ── Screen transitions ────────────────────────────────────────
@@ -120,6 +138,7 @@ function setDot(state) {
 }
 
 function showLoading(text = 'Working…') {
+  statusArea.classList.remove('hidden');
   idleState.classList.add('hidden');
   loadingState.classList.remove('hidden');
   responseArea.classList.add('hidden');
@@ -130,6 +149,7 @@ function showLoading(text = 'Working…') {
 }
 
 function showIdle() {
+  statusArea.classList.remove('hidden');
   idleState.classList.remove('hidden');
   loadingState.classList.add('hidden');
   setDot('idle');
@@ -138,6 +158,8 @@ function showIdle() {
 }
 
 function showResponse(text) {
+  statusArea.classList.add('hidden');
+  screenshotArea.classList.add('hidden');
   loadingState.classList.add('hidden');
   idleState.classList.add('hidden');
   responseArea.classList.remove('hidden');
@@ -182,9 +204,9 @@ async function triggerAnalysis() {
     screenshotImg.src = dataUrl;
     screenshotArea.classList.remove('hidden');
 
-    // 2. Send to Gemini
+    // 2. Send to Gemini, then fall back to OpenAI if Gemini fails
     showLoading('🤖 Analysing with Gemini…');
-    const answer = await callGemini(dataUrl);
+    const answer = await analyzeWithFallback(dataUrl);
 
     // 3. Display
     showResponse(answer);
@@ -195,11 +217,34 @@ async function triggerAnalysis() {
   }
 }
 
-// ── Gemini 1.5 Flash API call ────────────────────────────────
-async function callGemini(dataUrl) {
+async function analyzeWithFallback(dataUrl) {
+  try {
+    return await callGemini(dataUrl);
+  } catch (geminiErr) {
+    console.warn('Gemini failed; trying OpenAI fallback:', geminiErr);
+    showLoading('🤖 Gemini failed. Trying OpenAI…');
+    return callOpenAI(dataUrl, geminiErr);
+  }
+}
+
+async function callOpenAI(dataUrl, geminiErr) {
+  try {
+    const result = await window.electronAPI.analyzeWithOpenAI(dataUrl);
+    renderOpenAIModelBadge(result.model);
+    return result.text;
+  } catch (openAIErr) {
+    throw new Error(
+      `Gemini failed: ${geminiErr.message || String(geminiErr)}\n` +
+      `OpenAI fallback failed: ${openAIErr.message || String(openAIErr)}`
+    );
+  }
+}
+
+// ── Gemini API call ──────────────────────────────────────────
+function buildGeminiRequest(dataUrl) {
   const base64 = dataUrl.split(',')[1];
 
-  const body = {
+  return {
     contents: [{
       parts: [
         {
@@ -231,8 +276,35 @@ Be thorough but concise. Speak directly, skip filler phrases.`
       { category: 'HARM_CATEGORY_HATE_SPEECH',   threshold: 'BLOCK_NONE' },
     ],
   };
+}
 
-  const res = await fetch(`${GEMINI_URL}?key=${apiKey}`, {
+async function callGemini(dataUrl) {
+  const body = buildGeminiRequest(dataUrl);
+  const modelsToTry = [
+    activeModel,
+    ...PREFERRED_MODELS.filter(model => model !== activeModel),
+  ];
+
+  let lastModelError = null;
+
+  for (const model of modelsToTry) {
+    try {
+      const answer = await generateWithModel(model, body);
+      activeModel = model;
+      localStorage.setItem('gemini-model', model);
+      renderModelBadge();
+      return answer;
+    } catch (err) {
+      if (!isModelUnavailableError(err)) throw err;
+      lastModelError = err;
+    }
+  }
+
+  throw lastModelError || new Error('No supported Gemini model is available for this API key.');
+}
+
+async function generateWithModel(model, body) {
+  const res = await fetch(`${GEMINI_API_BASE}/models/${model}:generateContent?key=${apiKey}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -243,7 +315,9 @@ Be thorough but concise. Speak directly, skip filler phrases.`
     const msg = err?.error?.message || `HTTP ${res.status}`;
     if (res.status === 400) throw new Error('Invalid API key — check your key in Settings (⚙).');
     if (res.status === 429) throw new Error('Rate limit hit — wait a moment and try again.');
-    throw new Error(`Gemini API error: ${msg}`);
+    const error = new Error(`Gemini API error: ${msg}`);
+    error.status = res.status;
+    throw error;
   }
 
   const data = await res.json();
@@ -253,6 +327,10 @@ Be thorough but concise. Speak directly, skip filler phrases.`
   }
 
   return data.candidates[0].content.parts.map(p => p.text || '').join('');
+}
+
+function isModelUnavailableError(err) {
+  return err.status === 404 && /not found|not supported/i.test(err.message);
 }
 
 // ── Boot ─────────────────────────────────────────────────────

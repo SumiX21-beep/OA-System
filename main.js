@@ -13,6 +13,26 @@ const path = require('path');
 let mainWindow;
 let isVisible = true;
 
+const OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses';
+const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
+const DEFAULT_OVERLAY_WIDTH = 900;
+const DEFAULT_OVERLAY_HEIGHT = 780;
+const MIN_OVERLAY_WIDTH = 640;
+const MIN_OVERLAY_HEIGHT = 560;
+const WINDOW_MARGIN = 20;
+const MOVE_STEP = 60;
+const SCREEN_ANALYSIS_PROMPT = `You are a real-time AI assistant. Carefully analyse this screenshot.
+
+Rules:
+• If you see interview or quiz questions → answer them fully and clearly
+• If you see code → explain it, find bugs, or optimise it
+• If you see a math/logic problem → solve it step by step
+• If you see slides or a document → extract and summarise key points
+• Otherwise → describe what's visible and offer relevant help
+
+Format your answer with clear structure (short headings, bullet points where useful).
+Be thorough but concise. Speak directly, skip filler phrases.`;
+
 // ─────────────────────────────────────────────
 // macOS: request screen-recording permission
 // ─────────────────────────────────────────────
@@ -30,14 +50,15 @@ async function requestScreenPermission() {
 // Create the transparent, always-on-top overlay
 // ─────────────────────────────────────────────
 function createWindow() {
-  const primaryDisplay = screen.getPrimaryDisplay();
-  const { width } = primaryDisplay.workAreaSize;
+  const bounds = getInitialWindowBounds();
 
   mainWindow = new BrowserWindow({
-    width: 480,
-    height: 660,
-    x: width - 500,   // right-hand side
-    y: 20,
+    width: bounds.width,
+    height: bounds.height,
+    minWidth: MIN_OVERLAY_WIDTH,
+    minHeight: MIN_OVERLAY_HEIGHT,
+    x: bounds.x,
+    y: bounds.y,
     transparent: true,
     frame: false,
     alwaysOnTop: true,
@@ -67,15 +88,43 @@ function createWindow() {
   mainWindow.setAlwaysOnTop(true, 'screen-saver');
   mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
 
-  // When the window loses focus (you click another app), keep it pinned on top
-  // instead of letting it drop behind. Without this, clicking elsewhere can make
-  // the overlay vanish behind the focused window.
-  mainWindow.on('blur', () => {
-    if (isVisible) mainWindow.setAlwaysOnTop(true, 'screen-saver');
-  });
-
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   mainWindow.setMenu(null);
+}
+
+function getInitialWindowBounds() {
+  const { workArea } = screen.getPrimaryDisplay();
+  const width = Math.min(DEFAULT_OVERLAY_WIDTH, workArea.width - (WINDOW_MARGIN * 2));
+  const height = Math.min(DEFAULT_OVERLAY_HEIGHT, workArea.height - (WINDOW_MARGIN * 2));
+
+  return {
+    width,
+    height,
+    x: workArea.x + workArea.width - width - WINDOW_MARGIN,
+    y: workArea.y + WINDOW_MARGIN,
+  };
+}
+
+function moveWindow(deltaX, deltaY) {
+  const bounds = mainWindow.getBounds();
+  const { workArea } = screen.getDisplayMatching(bounds);
+
+  const x = clamp(
+    bounds.x + deltaX,
+    workArea.x,
+    workArea.x + workArea.width - bounds.width
+  );
+  const y = clamp(
+    bounds.y + deltaY,
+    workArea.y,
+    workArea.y + workArea.height - bounds.height
+  );
+
+  mainWindow.setPosition(x, y);
+}
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
 }
 
 // ─────────────────────────────────────────────
@@ -83,52 +132,34 @@ function createWindow() {
 // ─────────────────────────────────────────────
 function registerShortcuts() {
   // Cmd/Ctrl + Shift + H  →  Toggle visibility
-  const okH = globalShortcut.register('CommandOrControl+Shift+H', () => {
+  globalShortcut.register('CommandOrControl+Shift+H', () => {
     if (isVisible) {
       mainWindow.hide();
       isVisible = false;
     } else {
       mainWindow.show();
-      mainWindow.setAlwaysOnTop(true, 'screen-saver');
       isVisible = true;
     }
   });
 
   // Cmd/Ctrl + Shift + A  →  Capture screen & analyze
-  const okA = globalShortcut.register('CommandOrControl+Shift+A', () => {
+  globalShortcut.register('CommandOrControl+Shift+A', () => {
     if (!isVisible) { mainWindow.show(); isVisible = true; }
-    mainWindow.setAlwaysOnTop(true, 'screen-saver');
     mainWindow.webContents.send('trigger-analyze');
   });
 
-  if (!okH || !okA) {
-    console.warn(
-      '[AI Overlay] Global shortcuts failed to register. ' +
-      'On Linux this means you are on native Wayland — relaunch with ./run-linux.sh ' +
-      '(forces X11), or use the on-window buttons instead.'
-    );
-  } else {
-    console.log('[AI Overlay] Global shortcuts registered OK.');
-  }
-
   // Arrow keys to reposition the overlay
   globalShortcut.register('CommandOrControl+Shift+Left', () => {
-    const [x, y] = mainWindow.getPosition();
-    mainWindow.setPosition(Math.max(0, x - 60), y);
+    moveWindow(-MOVE_STEP, 0);
   });
   globalShortcut.register('CommandOrControl+Shift+Right', () => {
-    const [x, y] = mainWindow.getPosition();
-    const { width } = screen.getPrimaryDisplay().workAreaSize;
-    mainWindow.setPosition(Math.min(width - 480, x + 60), y);
+    moveWindow(MOVE_STEP, 0);
   });
   globalShortcut.register('CommandOrControl+Shift+Up', () => {
-    const [x, y] = mainWindow.getPosition();
-    mainWindow.setPosition(x, Math.max(0, y - 60));
+    moveWindow(0, -MOVE_STEP);
   });
   globalShortcut.register('CommandOrControl+Shift+Down', () => {
-    const [x, y] = mainWindow.getPosition();
-    const { height } = screen.getPrimaryDisplay().workAreaSize;
-    mainWindow.setPosition(x, Math.min(height - 660, y + 60));
+    moveWindow(0, MOVE_STEP);
   });
 }
 
@@ -163,6 +194,67 @@ ipcMain.handle('take-screenshot', async () => {
     return null;
   }
 });
+
+// IPC: analyze a screenshot with OpenAI when Gemini fails.
+ipcMain.handle('analyze-openai', async (_, dataUrl) => {
+  const apiKey = process.env.OPENAI_API_KEY;
+  const model = process.env.OPENAI_MODEL || process.env.OPENAI_MODLE || DEFAULT_OPENAI_MODEL;
+
+  if (!apiKey) {
+    throw new Error('OPENAI_API_KEY is not set. Add it to your environment, restart PowerShell, then run npm start again.');
+  }
+
+  const res = await fetch(OPENAI_RESPONSES_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      input: [{
+        role: 'user',
+        content: [
+          { type: 'input_text', text: SCREEN_ANALYSIS_PROMPT },
+          { type: 'input_image', image_url: dataUrl, detail: 'high' },
+        ],
+      }],
+      max_output_tokens: 1500,
+      temperature: 0.35,
+    }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    const msg = err?.error?.message || `HTTP ${res.status}`;
+    throw new Error(`OpenAI API error: ${msg}`);
+  }
+
+  const data = await res.json();
+  const text = extractOpenAIText(data);
+
+  if (!text) {
+    throw new Error('OpenAI returned no answer.');
+  }
+
+  return { text, model };
+});
+
+function extractOpenAIText(response) {
+  if (typeof response.output_text === 'string' && response.output_text.trim()) {
+    return response.output_text.trim();
+  }
+
+  const chunks = [];
+
+  for (const item of response.output || []) {
+    for (const content of item.content || []) {
+      if (typeof content.text === 'string') chunks.push(content.text);
+    }
+  }
+
+  return chunks.join('').trim();
+}
 
 // IPC: open a URL in the default browser
 ipcMain.on('open-external', (_, url) => shell.openExternal(url));
