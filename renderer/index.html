@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Overlay</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+
+    <!-- ── Drag-handle header ── -->
+    <div class="header drag-region">
+      <div class="header-left">
+        <div class="status-dot" id="status-dot"></div>
+        <span class="title">AI Overlay</span>
+      </div>
+      <div class="header-right no-drag">
+        <span class="badge" id="model-badge">Gemini 2.0 Flash</span>
+      </div>
+    </div>
+
+    <!-- ── First-run: enter API key ── -->
+    <div id="setup-screen" class="setup-screen">
+      <div class="setup-icon">🔑</div>
+      <h2>Connect Gemini AI</h2>
+      <p>Paste your free Gemini API key to get started</p>
+
+      <input
+        type="password"
+        id="api-key-input"
+        class="api-input"
+        placeholder="AIzaSy..."
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <button class="btn primary full" id="save-key-btn">Save & Start</button>
+
+      <p class="hint">
+        Get a free key at<br />
+        <a id="api-link" href="#">aistudio.google.com/app/apikey</a>
+      </p>
+    </div>
+
+    <!-- ── Main overlay UI ── -->
+    <div id="main-screen" class="main-screen hidden">
+
+      <!-- Shortcut reminder bar -->
+      <div class="shortcuts-bar" id="shortcuts-bar">
+        <!-- filled dynamically with correct Cmd/Ctrl labels -->
+      </div>
+
+      <!-- Thumbnail of the last capture -->
+      <div id="screenshot-area" class="screenshot-area hidden">
+        <img id="screenshot-img" src="" alt="Captured screen" />
+        <span class="screenshot-label">Last capture</span>
+      </div>
+
+      <!-- Idle / loading states -->
+      <div class="status-area" id="status-area">
+        <div id="idle-state" class="idle-state">
+          <div class="pulse-icon">👁</div>
+          <p>Press <kbd id="shortcut-hint"></kbd> to analyse your screen</p>
+        </div>
+
+        <div id="loading-state" class="loading-state hidden">
+          <div class="spinner"></div>
+          <p id="loading-text">Capturing screen…</p>
+        </div>
+      </div>
+
+      <!-- AI response panel -->
+      <div id="response-area" class="response-area hidden">
+        <div class="response-header">
+          <span class="response-label">✨ AI Response</span>
+          <button class="clear-btn no-drag" id="clear-btn" title="Clear">✕</button>
+        </div>
+        <div id="response-content" class="response-content"></div>
+      </div>
+
+      <!-- Bottom action bar -->
+      <div class="action-bar no-drag">
+        <button class="btn primary" id="analyze-btn">📸 Analyse Screen</button>
+        <button class="btn secondary icon-btn" id="settings-btn" title="Settings">⚙</button>
+      </div>
+    </div>
+
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
